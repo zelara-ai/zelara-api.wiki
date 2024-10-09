@@ -545,7 +545,7 @@ This design provides a solid foundation for current needs and is flexible enough
 
 ---
 
-**Prepared by**: Hlex Helftd, System Architect
+**Prepared by**: Hlex Helftd, Lead Dev
 
 **Date**: 2024-10-06
 
