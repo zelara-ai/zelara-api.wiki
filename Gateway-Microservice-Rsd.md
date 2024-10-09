@@ -37,7 +37,7 @@
 
 ### 1.1 Purpose
 
-The purpose of this document is to outline the comprehensive functional and non-functional requirements for the **Gateway Microservice** of the Zelara project. This microservice is critical as it acts as the central point for handling all incoming API requests, managing authentication, routing to various worker services, and integrating billing functionalities using Stripe. The goal is to ensure that the Gateway Microservice meets enterprise-level standards in terms of performance, security, scalability, and compliance.
+The purpose of this document is to outline the comprehensive functional and non-functional requirements for the **Gateway Microservice** of the Zelara project. This microservice acts as the central point for handling all incoming API requests, managing authentication, routing to various worker services, and integrating billing functionalities using Stripe. The goal is to ensure that the Gateway Microservice meets enterprise-level standards in terms of performance, security, scalability, and compliance.
 
 ### 1.2 Scope
 
@@ -64,6 +64,7 @@ This document covers:
 
 - Node.js Documentation: [https://nodejs.org/en/docs/](https://nodejs.org/en/docs/)
 - Express.js Documentation: [https://expressjs.com/](https://expressjs.com/)
+- PostgreSQL Documentation: [https://www.postgresql.org/docs/](https://www.postgresql.org/docs/)
 - Redis Documentation: [https://redis.io/documentation](https://redis.io/documentation)
 - Stripe API Documentation: [https://stripe.com/docs/api](https://stripe.com/docs/api)
 - GDPR Guidelines: [https://gdpr.eu/](https://gdpr.eu/)
@@ -92,7 +93,9 @@ This document covers:
   - Support OAuth 2.0 for third-party integrations.
   - Enforce RBAC to manage user permissions.
   - Secure all endpoints with HTTPS/TLS encryption.
-  - Store user credentials and sensitive data securely.
+  - Store user credentials and sensitive data securely in PostgreSQL.
+  - Implement password hashing and salting.
+  - Support multi-factor authentication (MFA).
 
 #### 2.1.3 Rate Limiting
 
@@ -102,6 +105,7 @@ This document covers:
   - Allow customizable rate limits based on subscription tiers.
   - Provide meaningful error responses when rate limits are exceeded.
   - Implement burst capacity handling to accommodate sudden spikes in traffic.
+  - Use Redis for efficient rate limiting storage and retrieval.
 
 #### 2.1.4 Caching
 
@@ -121,6 +125,7 @@ This document covers:
   - Handle one-time payments and invoicing.
   - Comply with PCI DSS standards for secure payment processing.
   - Implement webhooks to handle real-time billing events (e.g., payment failures, refunds).
+  - Store billing and subscription data securely in PostgreSQL.
 
 #### 2.1.6 Logging and Monitoring
 
@@ -130,6 +135,7 @@ This document covers:
   - Capture error logs, warnings, and debug information.
   - Integrate with monitoring tools like Prometheus and Grafana.
   - Implement alerts for critical system events and anomalies.
+  - Ensure logs do not contain sensitive user information.
 
 #### 2.1.7 Error Handling and Responses
 
@@ -154,7 +160,7 @@ This document covers:
 - **Preconditions**: User has registered and possesses valid credentials.
 - **Main Flow**:
   1. User sends a login request with username and password.
-  2. Gateway validates credentials against the user database.
+  2. Gateway validates credentials against the user database in PostgreSQL.
   3. Upon successful validation, Gateway issues a JWT.
   4. User uses JWT for subsequent API requests.
 - **Alternate Flow**:
@@ -187,7 +193,7 @@ This document covers:
 - **Actors**: User, Gateway Microservice
 - **Main Flow**:
   1. User sends API requests exceeding the allowed rate limit.
-  2. Gateway detects rate limit breach.
+  2. Gateway detects rate limit breach using Redis.
   3. Gateway returns a 429 Too Many Requests error with a message.
   4. User receives notification and can take appropriate action.
 
@@ -205,7 +211,7 @@ This document covers:
   2. Gateway redirects user to Stripe's secure payment page.
   3. User completes payment.
   4. Stripe confirms payment via webhook.
-  5. Gateway updates user's subscription status and rate limits.
+  5. Gateway updates user's subscription status in PostgreSQL.
   6. User receives confirmation of the upgrade.
 
 #### User Story 5: System Monitoring for Admin
@@ -360,19 +366,8 @@ The next steps involve:
 
 **Prepared by**: Hlex Helftd, System Analyst
 
-**Date**: 2024-10-05
+**Date**: 2024-10-10
 
-<!--
-**Approved by**:
-
-| Name            | Role               | Signature | Date       |
-|-----------------|--------------------|-----------|------------|
-| [Sponsor Name]  | Project Sponsor    |           |            |
-| [Dev Lead Name] | Development Lead   |           |            |
-| [QA Lead Name]  | QA Lead            |           |            |
-| [Security Lead] | Security Officer   |           |            |
-
--->
 ---
 
 **Note**: This document is to be reviewed and updated periodically to reflect any changes in requirements or project scope.
