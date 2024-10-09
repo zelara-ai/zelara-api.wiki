@@ -919,7 +919,7 @@ This API Specification and Documentation Plan provides a comprehensive outline o
 
 ---
 
-**Prepared by**: Hlex Helftd, API Architect
+**Prepared by**: Hlex Helftd, Lead Dev
 
 **Date**: 2024-10-10
 
