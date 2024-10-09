@@ -428,7 +428,7 @@ Implementing robust security measures and compliance strategies is crucial for p
 
 ---
 
-**Prepared by**: Hlex Helftd, Security Architect
+**Prepared by**: Hlex Helftd, Lead Dev
 
 **Date**: 2024-10-10
 
