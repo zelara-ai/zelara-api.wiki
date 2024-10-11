@@ -1,3 +1,5 @@
+---
+
 # API Specification and Documentation Plan for Gateway Microservice
 
 ---
@@ -9,14 +11,12 @@
    - 2.1 [Authentication and Authorization](#21-authentication-and-authorization)
    - 2.2 [User Management](#22-user-management)
    - 2.3 [Subscription and Billing](#23-subscription-and-billing)
-   - 2.4 [Worker Service Endpoints](#24-worker-service-endpoints)
-   - 2.5 [Chat Interaction](#25-chat-interaction)
+   - 2.4 [Chat Session Management](#24-chat-session-management)
 3. [Data Models and Schemas](#3-data-models-and-schemas)
    - 3.1 [User Model](#31-user-model)
    - 3.2 [Authentication Models](#32-authentication-models)
    - 3.3 [Subscription Models](#33-subscription-models)
-   - 3.4 [Worker Service Models](#34-worker-service-models)
-   - 3.5 [Chat Models](#35-chat-models)
+   - 3.4 [Chat Models](#34-chat-models)
 4. [Error Handling Strategy](#4-error-handling-strategy)
    - 4.1 [Standard Error Codes and Messages](#41-standard-error-codes-and-messages)
    - 4.2 [Exception Handling Procedures](#42-exception-handling-procedures)
@@ -32,7 +32,7 @@
 
 ## 1. Introduction
 
-The **Gateway Microservice** is a crucial component of the Zelara system, acting as the central point for handling all incoming API requests. It manages authentication and authorization, routes requests to the appropriate Worker Services, and integrates billing functionalities using Stripe. This document provides a detailed API specification and documentation plan for the Gateway Microservice, ensuring secure, efficient, and reliable communication between clients, services, and external APIs.
+The **Gateway Microservice** is a crucial component of the Zelara system, acting as the central point for handling all incoming API requests. It manages authentication and authorization, routes requests to the appropriate services, and integrates billing functionalities using Stripe. This document provides a detailed API specification and documentation plan for the Gateway Microservice, ensuring secure, efficient, and reliable communication between clients, services, and external APIs.
 
 ---
 
@@ -216,7 +216,14 @@ This section outlines all API endpoints provided by the Gateway Microservice, in
     "email": "user@example.com",
     "firstName": "John",
     "lastName": "Doe",
-    "subscriptionStatus": "active"
+    "subscriptionStatus": "active",
+    "chatSessions": [
+      {
+        "threadId": "thread_id_example",
+        "createdAt": "2024-10-11T12:00:00Z",
+        "updatedAt": "2024-10-11T12:05:00Z"
+      }
+    ]
   }
   ```
 
@@ -380,121 +387,13 @@ This section outlines all API endpoints provided by the Gateway Microservice, in
 
 ---
 
-### 2.4 Worker Service Endpoints
+### 2.4 Chat Session Management
 
-#### 2.4.1 Submit Task to Worker Service
-
-- **Method**: `POST`
-- **URL**: `/api/v1/tasks`
-- **Description**: Submits a task to be processed by a Worker Service.
-
-**Request Headers**:
-
-- `Authorization: Bearer jwt_token`
-- `Content-Type: application/json`
-
-**Request Body**:
-
-```json
-{
-  "workerType": "plant",
-  "inputData": {
-    "imageBase64": "base64_encoded_image_string"
-  }
-}
-```
-
-**Response**:
-
-- **202 Accepted**
-
-  ```json
-  {
-    "message": "Task accepted and processing started.",
-    "taskId": "uuid"
-  }
-  ```
-
-- **400 Bad Request**
-
-  ```json
-  {
-    "error": "Invalid input data."
-  }
-  ```
-
-- **401 Unauthorized**
-
-  ```json
-  {
-    "error": "Invalid authentication token."
-  }
-  ```
-
----
-
-#### 2.4.2 Get Task Status
-
-- **Method**: `GET`
-- **URL**: `/api/v1/tasks/{taskId}`
-- **Description**: Retrieves the status and result of a submitted task.
-
-**Request Headers**:
-
-- `Authorization: Bearer jwt_token`
-
-**Path Parameters**:
-
-- `taskId`: The ID of the task.
-
-**Response**:
-
-- **200 OK**
-
-  ```json
-  {
-    "taskId": "uuid",
-    "status": "completed",
-    "result": {
-      // Worker-specific result data
-    }
-  }
-  ```
-
-- **202 Accepted**
-
-  ```json
-  {
-    "taskId": "uuid",
-    "status": "processing"
-  }
-  ```
-
-- **404 Not Found**
-
-  ```json
-  {
-    "error": "Task not found."
-  }
-  ```
-
-- **401 Unauthorized**
-
-  ```json
-  {
-    "error": "Invalid authentication token."
-  }
-  ```
-
----
-
-### 2.5 Chat Interaction
-
-#### 2.5.1 Initialize Chat Session
+#### 2.4.1 Initialize Chat Session
 
 - **Method**: `POST`
 - **URL**: `/api/v1/chat/init`
-- **Description**: Initializes a new chat session.
+- **Description**: Initializes a new chat session by invoking Zelara-GPT via the Gateway, which in turn creates a thread using the OpenAI Assistant API.
 
 **Request Headers**:
 
@@ -502,12 +401,12 @@ This section outlines all API endpoints provided by the Gateway Microservice, in
 
 **Response**:
 
-- **200 OK**
+- **201 Created**
 
   ```json
   {
-    "threadId": "uuid",
-    "message": "Chat session initialized."
+    "message": "Chat session initialized.",
+    "threadId": "thread_id_example"
   }
   ```
 
@@ -521,63 +420,52 @@ This section outlines all API endpoints provided by the Gateway Microservice, in
 
 ---
 
-#### 2.5.2 Send Chat Message
-
-- **Method**: `POST`
-- **URL**: `/api/v1/chat/{threadId}/message`
-- **Description**: Sends a message in an existing chat session.
-
-**Request Headers**:
-
-- `Authorization: Bearer jwt_token`
-- `Content-Type: application/json`
-
-**Path Parameters**:
-
-- `threadId`: The ID of the chat session.
-
-**Request Body**:
-
-```json
-{
-  "message": "User's message."
-}
-```
-
-**Response**:
-
-- **200 OK**
-
-  ```json
-  {
-    "threadId": "uuid",
-    "reply": "Assistant's reply."
-  }
-  ```
-
-- **404 Not Found**
-
-  ```json
-  {
-    "error": "Chat session not found."
-  }
-  ```
-
-- **401 Unauthorized**
-
-  ```json
-  {
-    "error": "Invalid authentication token."
-  }
-  ```
-
----
-
-#### 2.5.3 Get Chat History
+#### 2.4.2 List Chat Sessions
 
 - **Method**: `GET`
-- **URL**: `/api/v1/chat/{threadId}/history`
-- **Description**: Retrieves the chat history for a given session.
+- **URL**: `/api/v1/chat/sessions`
+- **Description**: Retrieves a list of the user's chat sessions stored in the UserDB.
+
+**Request Headers**:
+
+- `Authorization: Bearer jwt_token`
+
+**Response**:
+
+- **200 OK**
+
+  ```json
+  {
+    "chatSessions": [
+      {
+        "threadId": "thread_id_example",
+        "createdAt": "2024-10-11T12:00:00Z",
+        "updatedAt": "2024-10-11T12:05:00Z"
+      },
+      {
+        "threadId": "another_thread_id",
+        "createdAt": "2024-10-10T15:30:00Z",
+        "updatedAt": "2024-10-10T16:00:00Z"
+      }
+    ]
+  }
+  ```
+
+- **401 Unauthorized**
+
+  ```json
+  {
+    "error": "Invalid authentication token."
+  }
+  ```
+
+---
+
+#### 2.4.3 Close Chat Session
+
+- **Method**: `DELETE`
+- **URL**: `/api/v1/chat/{threadId}`
+- **Description**: Closes an existing chat session.
 
 **Request Headers**:
 
@@ -593,19 +481,8 @@ This section outlines all API endpoints provided by the Gateway Microservice, in
 
   ```json
   {
-    "threadId": "uuid",
-    "history": [
-      {
-        "timestamp": "ISO8601 datetime",
-        "sender": "user",
-        "message": "Hello."
-      },
-      {
-        "timestamp": "ISO8601 datetime",
-        "sender": "assistant",
-        "message": "Hi, how can I assist you today?"
-      }
-    ]
+    "message": "Chat session closed successfully.",
+    "threadId": "thread_id_example"
   }
   ```
 
@@ -642,6 +519,18 @@ This section defines the data models and schemas for requests and responses usin
     "firstName": { "type": "string" },
     "lastName": { "type": "string" },
     "subscriptionStatus": { "type": "string", "enum": ["active", "inactive", "pending"] },
+    "chatSessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "threadId": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        },
+        "required": ["threadId", "createdAt", "updatedAt"]
+      }
+    },
     "createdAt": { "type": "string", "format": "date-time" },
     "updatedAt": { "type": "string", "format": "date-time" }
   },
@@ -705,77 +594,19 @@ This section defines the data models and schemas for requests and responses usin
 
 ---
 
-### 3.4 Worker Service Models
+### 3.4 Chat Models
 
-#### Task Submission Schema
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "workerType": { "type": "string", "enum": ["plant", "weather", "news", "gpt"] },
-    "inputData": { "type": "object" }
-  },
-  "required": ["workerType", "inputData"],
-  "additionalProperties": false
-}
-```
-
-#### Task Status Schema
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "taskId": { "type": "string" },
-    "status": { "type": "string", "enum": ["pending", "processing", "completed", "failed"] },
-    "result": { "type": ["object", "null"] },
-    "errorMessage": { "type": ["string", "null"] }
-  },
-  "required": ["taskId", "status"],
-  "additionalProperties": false
-}
-```
-
----
-
-### 3.5 Chat Models
-
-#### Chat Message Schema
+#### Chat Session Schema
 
 ```json
 {
   "type": "object",
   "properties": {
     "threadId": { "type": "string" },
-    "message": { "type": "string" }
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
   },
-  "required": ["message"],
-  "additionalProperties": false
-}
-```
-
-#### Chat History Schema
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "threadId": { "type": "string" },
-    "history": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "timestamp": { "type": "string", "format": "date-time" },
-          "sender": { "type": "string", "enum": ["user", "assistant"] },
-          "message": { "type": "string" }
-        },
-        "required": ["timestamp", "sender", "message"]
-      }
-    }
-  },
-  "required": ["threadId", "history"],
+  "required": ["threadId", "createdAt", "updatedAt"],
   "additionalProperties": false
 }
 ```
@@ -791,7 +622,7 @@ This section defines the data models and schemas for requests and responses usin
 | 400         | `INVALID_REQUEST`       | The request could not be understood or was missing required parameters. |
 | 401         | `UNAUTHORIZED`          | Authentication failed or user does not have permissions for the desired action. |
 | 403         | `FORBIDDEN`             | Access forbidden.                                 |
-| 404         | `NOT_FOUND`             | Resource not found.                               |
+| 404         | `NOT_FOUND`             | Resource not found or chat session not found.     |
 | 409         | `CONFLICT`              | Conflict in the request.                          |
 | 429         | `TOO_MANY_REQUESTS`     | Too many requests. Rate limit exceeded.           |
 | 500         | `INTERNAL_SERVER_ERROR` | An error occurred on the server.                  |
@@ -816,7 +647,7 @@ This section defines the data models and schemas for requests and responses usin
 - **Resource Not Found**:
 
   - Return **404 Not Found** with error code `NOT_FOUND`.
-  - Indicate that the requested resource does not exist.
+  - Indicate that the requested resource or chat session does not exist.
 
 - **Conflict Errors**:
 
@@ -919,9 +750,9 @@ This API Specification and Documentation Plan provides a comprehensive outline o
 
 ---
 
-**Prepared by**: Hlex Helftd, Lead Dev
+**Prepared by**: Hlex Helftd, Lead Developer
 
-**Date**: 2024-10-10
+**Date**: 2024-10-12
 
 ---
 
@@ -994,6 +825,88 @@ Content-Type: application/json
 
 ---
 
+### A.3 Initialize Chat Session
+
+**Request**:
+
+```http
+POST /api/v1/chat/init HTTP/1.1
+Host: api.zelara.com
+Authorization: Bearer jwt_access_token
+```
+
+**Response**:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{
+  "message": "Chat session initialized.",
+  "threadId": "thread_id_example"
+}
+```
+
+---
+
+### A.4 List Chat Sessions
+
+**Request**:
+
+```http
+GET /api/v1/chat/sessions HTTP/1.1
+Host: api.zelara.com
+Authorization: Bearer jwt_access_token
+```
+
+**Response**:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "chatSessions": [
+    {
+      "threadId": "thread_id_example",
+      "createdAt": "2024-10-11T12:00:00Z",
+      "updatedAt": "2024-10-11T12:05:00Z"
+    },
+    {
+      "threadId": "another_thread_id",
+      "createdAt": "2024-10-10T15:30:00Z",
+      "updatedAt": "2024-10-10T16:00:00Z"
+    }
+  ]
+}
+```
+
+---
+
+### A.5 Close Chat Session
+
+**Request**:
+
+```http
+DELETE /api/v1/chat/thread_id_example HTTP/1.1
+Host: api.zelara.com
+Authorization: Bearer jwt_access_token
+```
+
+**Response**:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "message": "Chat session closed successfully.",
+  "threadId": "thread_id_example"
+}
+```
+
+---
+
 ## B. References
 
 - **OpenAPI Specification**: [https://swagger.io/specification/](https://swagger.io/specification/)
@@ -1004,5 +917,18 @@ Content-Type: application/json
 
 ---
 
+**Notes**:
+
+- After initializing a chat session, clients will communicate directly with the OpenAI Assistant API using the `threadId` provided. The Gateway does not handle chat messages after session initialization.
+- Ensure consistent use of terms like "threadId", "Zelara-GPT", and "OpenAI Assistant API" throughout the documentation.
+- All interactions must comply with OpenAI's policies and usage guidelines.
+
+---
+
 Please ensure that all development and integration efforts align with this specification. For questions or clarifications, contact the API development team at [hlexhelftd+zelara@gmail.com](mailto:hlexhelftd+zelara@gmail.com).
 
+---
+
+# End of Document
+
+---
