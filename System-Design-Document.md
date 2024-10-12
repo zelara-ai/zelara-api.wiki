@@ -42,7 +42,7 @@
 
 ### 1.1 Purpose
 
-This document outlines the architecture and design decisions for the **Gateway Microservice** in the Zelara project. The Gateway Microservice serves as the central point for handling all incoming API requests, managing authentication and authorization, chat session initialization, function call coordination, and integrating billing functionalities using Stripe. It ensures that the system meets enterprise-level standards in terms of performance, security, scalability, and compliance with industry regulations. The document details how the Gateway interacts with Worker Services, each maintaining its own MongoDB database, and explains the **Chat Flow**, illustrating how all components collaborate during conversational interactions.
+This document outlines the architecture and design decisions for the **Gateway Microservice** in the Zelara project. The Gateway Microservice serves as the central point for handling all incoming API requests, managing authentication and authorization, chat session initialization, message forwarding, function call coordination, and integrating billing functionalities using Stripe. It ensures that the system meets enterprise-level standards in terms of performance, security, scalability, and compliance with industry regulations. The document details how the Gateway interacts with Worker Services, each maintaining its own MongoDB database, and explains the **Chat Flow**, illustrating how all components collaborate during conversational interactions.
 
 ### 1.2 Scope
 
@@ -59,7 +59,11 @@ This document covers:
 
 ### 1.3 Overview
 
-The Gateway Microservice is a crucial component of the Zelara system, acting as the entry point for clients and managing the flow of data and requests throughout the system. It ensures secure, efficient, and reliable communication between clients, Worker Services, databases, and external APIs. After the initial chat session setup, clients communicate directly with the **OpenAI Assistant API** using a `thread_id`. The Gateway intervenes when a function call is required, invoking the appropriate Worker Services. **Worker Services** (including the GPT Worker) create entries in their respective MongoDB databases, return identifiers (`_id`) to the Gateway, and update their status as processing progresses. This design ensures high performance, robust security, scalability, and compliance with industry regulations while providing a seamless user experience.
+The Gateway Microservice is a crucial component of the Zelara system, acting as the entry point for clients and managing the flow of data and requests throughout the system. It ensures secure, efficient, and reliable communication between clients, Worker Services, databases, and external APIs.
+
+Clients interact with the Gateway for authentication, chat session initialization, and sending messages. The Gateway forwards messages to the **GPT Worker**, which interacts with the **OpenAI Assistant API**. The GPT Worker processes the assistant's responses to determine if function calls are required. If a function call is needed, the GPT Worker notifies the Gateway, which invokes the appropriate Worker Services.
+
+Clients retrieve the conversation thread directly from the **OpenAI Assistant API** using the `thread_id` to render the entire conversation history. They do not receive assistant responses via the Gateway, nor can they alter the thread directly. This design ensures high performance, robust security, scalability, and compliance with industry regulations while providing a seamless user experience.
 
 ---
 
@@ -75,10 +79,6 @@ flowchart LR
         direction TB
         WebApp[Web App]
         MobileApp[Mobile App]
-    end
-
-    subgraph OpenAI
-        OpenAIAssistant[OpenAI Assistant API]
     end
 
     subgraph Gateway
@@ -111,37 +111,35 @@ flowchart LR
     MobileApp --> APIGateway
     APIGateway --> UserDB
     APIGateway --> GPTWorker
-    GPTWorker --> OpenAIAssistant
-    WebApp --> OpenAIAssistant
-    MobileApp --> OpenAIAssistant
-
-    OpenAIAssistant -.->|Function Call Required| GPTWorker
-
-    GPTWorker -->|Notify Function Call| APIGateway
+    GPTWorker --> GPTDB
+    GPTWorker --> OpenAIAssistant[OpenAI Assistant API]
     APIGateway --> PlantWorker
     APIGateway --> WeatherWorker
     APIGateway --> NewsWorker
     APIGateway --> Redis
     APIGateway --> Stripe
 
-    GPTWorker --> GPTDB
     PlantWorker --> PlantDB
     WeatherWorker --> WeatherDB
     NewsWorker --> NewsDB
     PlantWorker --> Kindwise
     WeatherWorker --> OpenWeather
+
+    ClientThreads[Clients Retrieve Threads] -.-> OpenAIAssistant
 ```
 
 ### 2.2 Component Interactions
 
-- **Clients** (Web App and Mobile App) interact with the **Gateway Microservice** for authentication, chat session initialization, and API requests.
-- The **Gateway Microservice** handles authentication, authorization, rate limiting, caching, chat session initialization, and function call coordination.
-- **Clients** communicate directly with the **OpenAI Assistant API** after chat session initialization using a `thread_id`.
-- **GPT Worker** handles all interactions with the **OpenAI Assistant API**, including receiving function call notifications and updating conversation threads.
-- When the Assistant determines that a function call is required, it notifies the **GPT Worker**, which then notifies the **Gateway Microservice**.
+- **Clients** interact with the **Gateway Microservice** for authentication, chat session initialization, and sending messages.
+- The **Gateway Microservice** handles authentication, authorization, rate limiting, caching, chat session initialization, message forwarding, and function call coordination.
+- The **Gateway** forwards client messages to the **GPT Worker**, which interacts with the **OpenAI Assistant API**.
+- **GPT Worker** handles all interactions with the **OpenAI Assistant API**, including sending messages and receiving assistant responses.
+- **GPT Worker** processes the assistant's responses to determine if function calls are required.
+- When a function call is required, **GPT Worker** notifies the **Gateway**.
 - The **Gateway** invokes the appropriate **Worker Service** (e.g., PlantWorker, WeatherWorker).
 - **Worker Services** perform specialized tasks, create entries in their own **MongoDB** databases, and update processing statuses.
-- The **Gateway** updates the conversation thread by interacting with the **GPT Worker**, which communicates with the OpenAI Assistant API.
+- Clients retrieve the conversation thread directly from the **OpenAI Assistant API** using the `thread_id` to render messages.
+- Clients cannot alter the thread directly; they can only retrieve it via GET requests to the **OpenAI Assistant API**.
 - **Databases**:
   - **UserDB** (PostgreSQL) stores user credentials, preferences, and subscription statuses.
   - **Worker-specific MongoDB** instances store data relevant to each Worker's functionality.
@@ -158,36 +156,43 @@ flowchart LR
    - Gateway invokes the **GPT Worker** to initialize the chat session.
    - **GPT Worker**:
      - Creates an entry in **GPTDB**, recording initial status.
-     - Communicates with the **OpenAI Assistant API** to create a new chat thread.
+     - Communicates with the **OpenAI Assistant API** to create a new chat thread using the tools schema, OpenAI key, and system message.
+     - Receives a `thread_id` in response.
      - Returns the `_id` and `thread_id` to the Gateway.
    - Gateway provides the `thread_id` to the client.
 
-2. **Direct Client-Assistant Communication**:
-   - Client communicates directly with the **OpenAI Assistant API** using the `thread_id`.
+2. **Sending Messages**:
+   - Client sends a message along with the `thread_id` to the **Gateway**.
+   - Gateway authenticates and forwards the message to the **GPT Worker**.
+   - **GPT Worker**:
+     - Sends the message to the **OpenAI Assistant API** using the `thread_id`, OpenAI key, and message.
+     - Receives the assistant's response.
+     - Processes the assistant's response to check if a function call is required.
+     - If no function call is required, the process ends here for this message.
 
-3. **Function Call Detection**:
-   - Assistant determines that a function call is required and notifies the **GPT Worker**.
-   - **GPT Worker** notifies the **Gateway** about the function call request.
+3. **Function Call Detection and Handling**:
+   - If the assistant's response requires a function call:
+     - **GPT Worker** notifies the **Gateway** about the function call request.
+     - Gateway identifies the required function and invokes the appropriate **Worker Service**.
+     - **Worker Service**:
+       - Creates a new entry in its MongoDB database, initiating the task and recording initial status.
+       - Returns the `_id` of the created database entry to the Gateway.
+       - Processes the task asynchronously, updating the status in the database at each processing stage.
+       - Interacts with external APIs or performs computations as necessary.
+     - Gateway monitors the task using the returned `_id`.
 
-4. **Function Call Handling**:
-   - Gateway identifies the required function and invokes the appropriate **Worker Service**.
-   - **Worker Service**:
-     - Creates a new entry in its MongoDB database, initiating the task and recording initial status.
-     - Returns the `_id` of the created database entry to the Gateway.
-     - Processes the task asynchronously, updating the status in the database at each processing stage.
-     - Interacts with external APIs or performs computations as necessary.
-   - Gateway monitors the task using the returned `_id`.
-
-5. **Thread Update**:
+4. **Thread Update**:
    - Once the Worker Service completes processing, the Gateway retrieves the final result using the `_id`.
    - Gateway communicates the result to the **GPT Worker**.
    - **GPT Worker**:
      - Updates the conversation state in **GPTDB**.
-     - Communicates with the **OpenAI Assistant API** to incorporate the function result into the conversation.
+     - Sends the function result to the **OpenAI Assistant API** to incorporate it into the conversation.
+     - Receives the updated assistant response.
+   - Clients can now retrieve the updated conversation thread from the **OpenAI Assistant API**.
 
-6. **Continued Interaction**:
-   - Client continues to interact directly with the **OpenAI Assistant API**.
-   - Steps 3 to 5 repeat as needed when further function calls are required.
+5. **Continued Interaction**:
+   - Clients continue to send messages to the Gateway.
+   - Steps 2 to 4 repeat as needed when further function calls are required.
 
 #### Key Considerations
 
@@ -210,46 +215,51 @@ The **Chat Flow** illustrates how the system handles conversational interactions
    - Gateway invokes the **GPT Worker** to initialize the chat session.
    - **GPT Worker**:
      - Creates a new entry in **GPTDB**, recording initial status.
-     - Communicates with the **OpenAI Assistant API** to create a new chat thread.
+     - Communicates with the **OpenAI Assistant API** to create a new chat thread using the tools schema, OpenAI key, and system message.
+     - Receives a `thread_id` in response.
      - Returns the `_id` and `thread_id` to the Gateway.
    - Gateway provides the `thread_id` to the client.
 
-2. **Direct Chat Communication**:
-   - Client sends messages directly to the **OpenAI Assistant API** using the `thread_id`.
-   - Assistant processes messages and maintains the conversation context.
+2. **Sending Messages**:
+   - Client sends a message along with the `thread_id` to the **Gateway**.
+   - Gateway authenticates and forwards the message to the **GPT Worker**.
+   - **GPT Worker**:
+     - Sends the message to the **OpenAI Assistant API** using the `thread_id`, OpenAI key, and message.
+     - Receives the assistant's response.
+     - Processes the assistant's response to check if a function call is required.
+     - Updates **GPTDB** with the conversation state.
 
-3. **Function Call Detection**:
-   - Assistant detects when a function call is required based on the conversation.
-   - Assistant notifies the **GPT Worker** about the function call request.
-   - **GPT Worker** notifies the **Gateway**.
+3. **Function Call Detection and Handling**:
+   - If the assistant's response requires a function call:
+     - **GPT Worker** notifies the **Gateway** about the function call request.
+     - Gateway identifies the required function and invokes the appropriate **Worker Service**.
+     - **Worker Service**:
+       - Creates a new entry in its MongoDB database and returns the `_id` to the Gateway.
+       - Processes the function call asynchronously, updating the status in the database.
+       - Interacts with external APIs if necessary.
+     - Gateway monitors the task using the `_id`.
+     - Upon completion, Gateway retrieves the result using the `_id`.
 
-4. **Function Execution**:
-   - Gateway identifies the required function and invokes the appropriate **Worker Service**.
-   - **Worker Service**:
-     - Creates a new entry in its MongoDB database and returns the `_id` to the Gateway.
-     - Processes the function call asynchronously, updating the status in the database.
-     - Interacts with external APIs if necessary.
-   - Gateway monitors the task using the `_id`.
-
-5. **Thread Update**:
-   - Upon completion, the Gateway retrieves the result using the `_id`.
-   - Gateway communicates the result to the **GPT Worker**.
+4. **Thread Update**:
+   - Gateway communicates the function result to the **GPT Worker**.
    - **GPT Worker**:
      - Updates **GPTDB** with the new conversation state.
-     - Communicates with the **OpenAI Assistant API** to incorporate the function result into the conversation.
+     - Sends the function result to the **OpenAI Assistant API** to incorporate it into the conversation.
+     - Receives the updated assistant response.
+   - Clients can now retrieve the updated conversation thread from the **OpenAI Assistant API** using the `thread_id`.
 
-6. **Continued Conversation**:
-   - Client continues to interact with the Assistant using the updated context.
-   - Steps 3 to 5 repeat as necessary.
+5. **Continued Conversation**:
+   - Client continues to send messages to the Gateway.
+   - Steps 2 to 4 repeat as necessary.
 
 #### Chat Flow Diagram
 
 ```mermaid
 sequenceDiagram
     participant Client
-    participant OpenAIAssistant
-    participant GPTWorker
     participant Gateway
+    participant GPTWorker
+    participant OpenAIAssistant
     participant Worker
     participant WorkerDB
     participant GPTDB
@@ -267,30 +277,38 @@ sequenceDiagram
     GPTWorker-->>Gateway: Return _id & thread_id
     Gateway-->>Client: Provide thread_id
 
-    Note over Client,OpenAIAssistant: Direct Chat Interaction
-    Client->>OpenAIAssistant: Send Message with thread_id
-    OpenAIAssistant-->>Client: Assistant Response
-
-    Note over OpenAIAssistant,GPTWorker: Function Call Handling
-    OpenAIAssistant->>GPTWorker: Function Call Request
-    GPTWorker->>Gateway: Notify Function Call Request
-    Gateway->>Worker: Invoke Function
-    Worker->>WorkerDB: Create Entry & Return _id
-    Worker-->>Gateway: Return _id
-
-    Note over Worker,WorkerDB: Asynchronous Processing
-    Worker->>WorkerDB: Update Status: Processing Stage 1
-    Worker->>ExternalAPI: Call External Service
-    ExternalAPI-->>Worker: Receive Data
-    Worker->>WorkerDB: Update Status: Processing Stage 2
-    Worker->>WorkerDB: Update Status: Complete
-
-    Gateway->>WorkerDB: Poll for Completion using _id
-    WorkerDB-->>Gateway: Status: Complete & Result
-    Gateway->>GPTWorker: Provide Function Result
+    Note over Client,Gateway: Sending Messages
+    Client->>Gateway: Send Message with thread_id
+    Gateway->>GPTWorker: Forward Message
+    GPTWorker->>OpenAIAssistant: Send Message
+    OpenAIAssistant-->>GPTWorker: Assistant Response
     GPTWorker->>GPTDB: Update Conversation State
-    GPTWorker->>OpenAIAssistant: Provide Function Result
-    OpenAIAssistant-->>Client: Assistant Response with Function Result
+    GPTWorker->>GPTWorker: Check for Function Call
+
+    alt Function Call Required
+        GPTWorker->>Gateway: Notify Function Call Request
+        Gateway->>Worker: Invoke Function
+        Worker->>WorkerDB: Create Entry & Return _id
+        Worker-->>Gateway: Return _id
+
+        Note over Worker,WorkerDB: Asynchronous Processing
+        Worker->>WorkerDB: Update Status: Processing
+        Worker->>ExternalAPI: Call External Service
+        ExternalAPI-->>Worker: Receive Data
+        Worker->>WorkerDB: Update Status: Complete
+
+        Gateway->>WorkerDB: Poll for Completion using _id
+        WorkerDB-->>Gateway: Status: Complete & Result
+        Gateway->>GPTWorker: Provide Function Result
+        GPTWorker->>GPTDB: Update Conversation State
+        GPTWorker->>OpenAIAssistant: Provide Function Result
+        OpenAIAssistant-->>GPTWorker: Updated Assistant Response
+        GPTWorker->>GPTDB: Update Conversation State
+    end
+
+    Note over Client,OpenAIAssistant: Client Retrieves Updated Thread
+    Client->>OpenAIAssistant: GET Thread using thread_id
+    OpenAIAssistant-->>Client: Full Conversation Thread
 ```
 
 ### 2.5 Sequence Diagrams
@@ -304,10 +322,19 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Client
+    participant Gateway
+    participant GPTWorker
     participant OpenAIAssistant
 
-    Client->>OpenAIAssistant: Send Message with thread_id
-    OpenAIAssistant-->>Client: Assistant Response
+    Client->>Gateway: Send Message with thread_id
+    Gateway->>GPTWorker: Forward Message
+    GPTWorker->>OpenAIAssistant: Send Message
+    OpenAIAssistant-->>GPTWorker: Assistant Response
+    GPTWorker->>GPTDB: Update Conversation State
+    GPTWorker->>GPTWorker: Check for Function Call
+    Note over Client,OpenAIAssistant: Client Retrieves Updated Thread
+    Client->>OpenAIAssistant: GET Thread using thread_id
+    OpenAIAssistant-->>Client: Full Conversation Thread
 ```
 
 #### 2.5.3 Function Call Handling
@@ -386,10 +413,10 @@ sequenceDiagram
 ### 3.1 Data Sources and Sinks
 
 - **Data Sources**:
-  - Client requests for authentication, chat session initialization, and API requests.
-  - Client messages sent directly to the **OpenAI Assistant API**.
-  - Function call requests from the **OpenAI Assistant API** to the GPT Worker.
-  - GPT Worker notifying the Gateway of function call requirements.
+  - Client requests for authentication, chat session initialization, sending messages, and API requests.
+  - Client messages sent to the Gateway, which forwards them to the GPT Worker.
+  - Assistant responses received by the GPT Worker from the **OpenAI Assistant API**.
+  - Function call requests identified by the GPT Worker.
   - Worker Services creating entries and updating statuses in their MongoDB databases.
   - External APIs (OpenWeather, Kindwise) accessed by Worker Services.
   - Stripe webhooks for billing.
@@ -405,10 +432,10 @@ sequenceDiagram
     - **Redis** for caching and rate limiting.
 
 - **Data Sinks**:
-  - Responses to clients from the **OpenAI Assistant API** and Gateway.
   - Stored data and status updates in Worker MongoDB databases.
   - User data and preferences in **UserDB**.
   - Cached data in **Redis**.
+  - Clients retrieving conversation threads from the **OpenAI Assistant API**.
   - Logs and monitoring systems.
 
 ### 3.2 Data Processing Steps
@@ -423,12 +450,15 @@ sequenceDiagram
      - Returns `_id` and `thread_id` to Gateway.
    - Gateway provides `thread_id` to client.
 
-2. **Direct Client-Assistant Interaction**:
-   - Client communicates directly with **OpenAI Assistant API** using `thread_id`.
+2. **Sending Messages via Gateway**:
+   - Client sends messages to the **Gateway**, which forwards them to the **GPT Worker**.
+   - **GPT Worker** interacts with the **OpenAI Assistant API** using the `thread_id`, OpenAI key, and message.
+   - **GPT Worker** receives the assistant's response.
+   - **GPT Worker** processes the assistant's response to check if a function call is required.
+   - Updates **GPTDB** with the conversation state.
 
 3. **Function Call Detection and Handling**:
-   - **OpenAI Assistant API** detects need for function call and notifies **GPT Worker**.
-   - **GPT Worker** notifies the Gateway.
+   - If a function call is required, **GPT Worker** notifies the Gateway.
    - Gateway identifies and invokes appropriate **Worker Service**.
    - **Worker Service**:
      - Creates a new entry in its MongoDB database and returns the `_id` to the Gateway.
@@ -441,10 +471,13 @@ sequenceDiagram
    - Gateway communicates the result to the **GPT Worker**.
    - **GPT Worker**:
      - Updates the conversation state in **GPTDB**.
-     - Communicates with **OpenAI Assistant API** to incorporate the result into the conversation.
+     - Sends the function result to the **OpenAI Assistant API** to incorporate it into the conversation.
+     - Receives the updated assistant response.
 
 5. **Continued Interaction**:
-   - Client continues to communicate with **OpenAI Assistant API**, which now has updated context.
+   - Client retrieves the updated conversation thread from the **OpenAI Assistant API** using the `thread_id`.
+   - Client continues to send messages to the Gateway, which forwards them to the **GPT Worker**.
+   - Steps 3 and 4 repeat as necessary.
 
 6. **API Request Handling**:
    - For non-chat API requests, clients send requests to the Gateway.
@@ -482,23 +515,23 @@ sequenceDiagram
 
 - **Between Clients and Gateway**:
   - **Protocol**: HTTPS RESTful API.
-  - **Purpose**: Authentication, chat session initialization, API requests.
+  - **Purpose**: Authentication, chat session initialization, sending messages, API requests.
   - **Security**: TLS encryption; JWT for authentication.
+
+- **Between Gateway and GPT Worker**:
+  - **Protocol**: Internal RESTful API over HTTPS.
+  - **Purpose**: Forwarding messages, receiving function call notifications.
+  - **Security**: Internal network security; authentication tokens.
+
+- **Between GPT Worker and OpenAI Assistant API**:
+  - **Protocol**: HTTPS.
+  - **Purpose**: Sending messages, receiving assistant responses, handling function calls.
+  - **Security**: Secure API calls authenticated with API keys; TLS encryption.
 
 - **Between Clients and OpenAI Assistant API**:
   - **Protocol**: HTTPS.
-  - **Purpose**: Direct chat communication using `thread_id`.
-  - **Security**: TLS encryption; secure session management.
-
-- **Between OpenAI Assistant API and GPT Worker**:
-  - **Protocol**: HTTPS.
-  - **Purpose**: Function call notifications.
-  - **Security**: Secure API calls authenticated with tokens or API keys.
-
-- **Between GPT Worker and Gateway**:
-  - **Protocol**: Internal RESTful API over HTTPS.
-  - **Purpose**: Notify Gateway of function call requirements.
-  - **Security**: Internal network security; authentication tokens.
+  - **Purpose**: Retrieving conversation threads using `thread_id`.
+  - **Security**: Secure API calls authenticated with tokens; TLS encryption.
 
 - **Between Gateway and Worker Services**:
   - **Protocol**: Internal RESTful API over HTTPS.
@@ -642,7 +675,6 @@ This design provides a solid foundation for current needs and is flexible enough
 - **JWT Documentation**: [https://jwt.io/introduction/](https://jwt.io/introduction/)
 - **Prometheus Documentation**: [https://prometheus.io/docs/](https://prometheus.io/docs/)
 - **Grafana Documentation**: [https://grafana.com/docs/](https://grafana.com/docs/)
-- **WebSocket Protocol**: [https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API)
 
 ---
 
