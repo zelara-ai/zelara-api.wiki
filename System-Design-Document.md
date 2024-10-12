@@ -14,10 +14,12 @@
    - 2.3 [Gateway and Workers Interaction](#23-gateway-and-workers-interaction)
    - 2.4 [Chat Flow](#24-chat-flow)
    - 2.5 [Sequence Diagrams](#25-sequence-diagrams)
-     - 2.5.1 [API Request Handling](#251-api-request-handling)
-     - 2.5.2 [Authentication Flow](#252-authentication-flow)
-     - 2.5.3 [Billing Process](#253-billing-process)
-     - 2.5.4 [Chat Interaction Flow](#254-chat-interaction-flow)
+     - 2.5.1 [Chat Session Initialization](#251-chat-session-initialization)
+     - 2.5.2 [Chat Interaction](#252-chat-interaction)
+     - 2.5.3 [Function Call Handling](#253-function-call-handling)
+     - 2.5.4 [API Request Handling](#254-api-request-handling)
+     - 2.5.5 [Authentication Flow](#255-authentication-flow)
+     - 2.5.6 [Billing Process](#256-billing-process)
 3. [Data Flow Mapping](#3-data-flow-mapping)
    - 3.1 [Data Sources and Sinks](#31-data-sources-and-sinks)
    - 3.2 [Data Processing Steps](#32-data-processing-steps)
@@ -40,16 +42,16 @@
 
 ### 1.1 Purpose
 
-The purpose of this document is to outline the architecture and design decisions for the **Gateway Microservice** in the Zelara project. The Gateway Microservice serves as the central point for handling all incoming API requests, managing authentication and authorization, routing to various Worker Services, and integrating billing functionalities using Stripe. Additionally, it ensures that the Gateway Microservice meets enterprise-level standards in terms of performance, security, scalability, and compliance. This document also details how the Gateway Microservice interacts with Worker Services, each of which maintains its own MongoDB database, and explains the **Chat Flow**, illustrating how all components work together in conversational interactions.
+This document outlines the architecture and design decisions for the **Gateway Microservice** in the Zelara project. The Gateway Microservice serves as the central point for handling all incoming API requests, managing authentication and authorization, chat session initialization, function call coordination, and integrating billing functionalities using Stripe. It ensures that the system meets enterprise-level standards in terms of performance, security, scalability, and compliance with industry regulations. The document details how the Gateway interacts with Worker Services, each maintaining its own MongoDB database, and explains the **Chat Flow**, illustrating how all components collaborate during conversational interactions.
 
 ### 1.2 Scope
 
 This document covers:
 
-- High-level architecture diagrams illustrating interactions between the Gateway, Workers, Databases, and External Services.
-- Component interactions, specifically focusing on how the Gateway Microservice and Worker Services interact.
-- Detailed explanation of the **Chat Flow**, demonstrating how the system handles conversational interactions.
-- Sequence diagrams for critical operations such as API requests, authentication, billing, and Gateway-Worker interactions.
+- High-level architecture diagrams illustrating interactions between the Gateway, Worker Services, Databases, and External Services.
+- Component interactions, focusing on how the Gateway initializes chat sessions, handles function calls, and coordinates with Worker Services.
+- Detailed explanation of the **Chat Flow**, demonstrating how the system manages conversational interactions.
+- Sequence diagrams for critical operations such as chat session initialization, API requests, authentication, billing, and Gateway-Worker interactions.
 - Data flow mapping between components, identifying data sources, data processing steps, and potential bottlenecks.
 - Communication protocols and data serialization formats between microservices.
 - Confirmation and validation of the chosen technology stack against project requirements.
@@ -57,7 +59,7 @@ This document covers:
 
 ### 1.3 Overview
 
-The Gateway Microservice is a crucial component of the Zelara system, acting as the entry point for clients and managing the flow of data and requests throughout the system. It ensures secure, efficient, and reliable communication between clients, Worker Services, databases, and external APIs. By implementing enterprise-level standards, the Gateway Microservice aims to provide high performance, robust security, scalability, and compliance with industry regulations. Each Worker Service is designed to perform specific tasks and maintains its own MongoDB database to store data relevant to its functionality. For user data, preferences, and other client-gateway level information, a group of PostgreSQL databases is used to ensure data integrity, security, and structure.
+The Gateway Microservice is a crucial component of the Zelara system, acting as the entry point for clients and managing the flow of data and requests throughout the system. It ensures secure, efficient, and reliable communication between clients, Worker Services, databases, and external APIs. After the initial chat session setup, clients communicate directly with the **OpenAI Assistant API** using a `thread_id`. The Gateway intervenes when a function call is required, invoking the appropriate Worker Services. **Worker Services** (including the GPT Worker) create entries in their respective MongoDB databases, return identifiers (`_id`) to the Gateway, and update their status as processing progresses. This design ensures high performance, robust security, scalability, and compliance with industry regulations while providing a seamless user experience.
 
 ---
 
@@ -75,22 +77,26 @@ flowchart LR
         MobileApp[Mobile App]
     end
 
+    subgraph OpenAI
+        OpenAIAssistant[OpenAI Assistant API]
+    end
+
     subgraph Gateway
         APIGateway[Gateway Microservice]
     end
 
     subgraph Workers
-        PlantWorker[Zelara-Plant]
-        WeatherWorker[Zelara-Weather]
-        NewsWorker[Zelara-News]
-        GPTWorker[Zelara-GPT]
+        GPTWorker[Zelara-GPT Worker]
+        PlantWorker[Zelara-Plant Worker]
+        WeatherWorker[Zelara-Weather Worker]
+        NewsWorker[Zelara-News Worker]
     end
 
     subgraph Databases
+        GPTDB[(MongoDB - Zelara-GPT)]
         PlantDB[(MongoDB - Zelara-Plant)]
         WeatherDB[(MongoDB - Zelara-Weather)]
         NewsDB[(MongoDB - Zelara-News)]
-        GPTDB[(MongoDB - Zelara-GPT)]
         Redis[(Redis)]
         UserDB[(PostgreSQL - Users & Preferences)]
     end
@@ -99,120 +105,216 @@ flowchart LR
         Stripe[Stripe]
         OpenWeather[OpenWeather API]
         Kindwise[Kindwise API]
-        OpenAI[OpenAI API]
     end
 
     WebApp --> APIGateway
     MobileApp --> APIGateway
+    APIGateway --> UserDB
+    APIGateway --> GPTWorker
+    GPTWorker --> OpenAIAssistant
+    WebApp --> OpenAIAssistant
+    MobileApp --> OpenAIAssistant
+
+    OpenAIAssistant -.->|Function Call Required| GPTWorker
+
+    GPTWorker -->|Notify Function Call| APIGateway
     APIGateway --> PlantWorker
     APIGateway --> WeatherWorker
     APIGateway --> NewsWorker
-    APIGateway --> GPTWorker
     APIGateway --> Redis
     APIGateway --> Stripe
-    APIGateway --> UserDB
+
+    GPTWorker --> GPTDB
     PlantWorker --> PlantDB
     WeatherWorker --> WeatherDB
     NewsWorker --> NewsDB
-    GPTWorker --> GPTDB
     PlantWorker --> Kindwise
     WeatherWorker --> OpenWeather
-    GPTWorker --> OpenAI
 ```
 
 ### 2.2 Component Interactions
 
-- **Clients** (Web App and Mobile App) interact with the system via the **Gateway Microservice**.
-- The **Gateway Microservice** handles authentication, authorization, rate limiting, caching, and routes requests to the appropriate **Worker Services**.
-- **Worker Services** (Zelara-Plant, Zelara-Weather, Zelara-News, Zelara-GPT) perform specialized tasks and maintain their own **MongoDB** databases.
-- **Worker Services** communicate with external APIs (e.g., Kindwise, OpenWeather, OpenAI) as needed.
+- **Clients** (Web App and Mobile App) interact with the **Gateway Microservice** for authentication, chat session initialization, and API requests.
+- The **Gateway Microservice** handles authentication, authorization, rate limiting, caching, chat session initialization, and function call coordination.
+- **Clients** communicate directly with the **OpenAI Assistant API** after chat session initialization using a `thread_id`.
+- **GPT Worker** handles all interactions with the **OpenAI Assistant API**, including receiving function call notifications and updating conversation threads.
+- When the Assistant determines that a function call is required, it notifies the **GPT Worker**, which then notifies the **Gateway Microservice**.
+- The **Gateway** invokes the appropriate **Worker Service** (e.g., PlantWorker, WeatherWorker).
+- **Worker Services** perform specialized tasks, create entries in their own **MongoDB** databases, and update processing statuses.
+- The **Gateway** updates the conversation thread by interacting with the **GPT Worker**, which communicates with the OpenAI Assistant API.
 - **Databases**:
-  - Each **Worker Service** has its own **MongoDB** instance to store data relevant to its functionality.
   - **UserDB** (PostgreSQL) stores user credentials, preferences, and subscription statuses.
+  - **Worker-specific MongoDB** instances store data relevant to each Worker's functionality.
   - **Redis** is used by the Gateway for caching and rate limiting.
-- **External Services** like **Stripe** are used for billing, and APIs like **OpenWeather**, **Kindwise**, and **OpenAI** provide external data.
+- **External Services** like **Stripe** are used for billing, and APIs like **OpenWeather** and **Kindwise** provide external data.
 
 ### 2.3 Gateway and Workers Interaction
 
 #### Interaction Flow
 
-1. **Request Reception**: Client sends an API request or chat message to the Gateway.
-2. **Authentication & Authorization**: Gateway verifies JWT token and user permissions using **UserDB**.
-3. **Billing and Feature Access Check**: Gateway checks user's subscription status via **UserDB** and determines accessible features.
-4. **Request Parsing**: Gateway interprets the request or chat message to determine the required action.
-5. **Request Routing**: Gateway routes the request to the appropriate Worker Service(s).
-6. **Worker Processing**:
-   - Worker Service processes the request asynchronously.
-   - Worker stores the task status and results in its own MongoDB database.
-7. **Result Aggregation** (if necessary):
-   - Gateway may need to combine results from multiple Worker Services.
-8. **Response Delivery**: Gateway sends the final response back to the client.
+1. **Authentication and Chat Session Initialization**:
+   - Client sends a request to the Gateway to authenticate and initialize a new chat session.
+   - Gateway authenticates the user using **UserDB**.
+   - Gateway invokes the **GPT Worker** to initialize the chat session.
+   - **GPT Worker**:
+     - Creates an entry in **GPTDB**, recording initial status.
+     - Communicates with the **OpenAI Assistant API** to create a new chat thread.
+     - Returns the `_id` and `thread_id` to the Gateway.
+   - Gateway provides the `thread_id` to the client.
+
+2. **Direct Client-Assistant Communication**:
+   - Client communicates directly with the **OpenAI Assistant API** using the `thread_id`.
+
+3. **Function Call Detection**:
+   - Assistant determines that a function call is required and notifies the **GPT Worker**.
+   - **GPT Worker** notifies the **Gateway** about the function call request.
+
+4. **Function Call Handling**:
+   - Gateway identifies the required function and invokes the appropriate **Worker Service**.
+   - **Worker Service**:
+     - Creates a new entry in its MongoDB database, initiating the task and recording initial status.
+     - Returns the `_id` of the created database entry to the Gateway.
+     - Processes the task asynchronously, updating the status in the database at each processing stage.
+     - Interacts with external APIs or performs computations as necessary.
+   - Gateway monitors the task using the returned `_id`.
+
+5. **Thread Update**:
+   - Once the Worker Service completes processing, the Gateway retrieves the final result using the `_id`.
+   - Gateway communicates the result to the **GPT Worker**.
+   - **GPT Worker**:
+     - Updates the conversation state in **GPTDB**.
+     - Communicates with the **OpenAI Assistant API** to incorporate the function result into the conversation.
+
+6. **Continued Interaction**:
+   - Client continues to interact directly with the **OpenAI Assistant API**.
+   - Steps 3 to 5 repeat as needed when further function calls are required.
 
 #### Key Considerations
 
-- **Asynchronous Processing**: Workers may take varying amounts of time to process tasks. The Gateway ensures non-blocking operations.
-- **Task Tracking**: Each Worker Service provides a task ID to the Gateway upon task initiation, which the Gateway uses to monitor progress.
-- **Data Isolation**: Worker Services use MongoDB for unstructured data, while the Gateway uses PostgreSQL for structured user data and preferences.
-- **Chat Context Management**: Gateway manages the conversational context, especially when interacting with the GPTWorker.
+- **Unified Worker Classification**: GPT Worker is treated the same as other Worker Services, maintaining consistency.
+- **Asynchronous Processing**: Worker Services handle tasks asynchronously, allowing for scalability and efficiency.
+- **Task Tracking**: The use of `_id` from MongoDB entries allows reliable tracking of task statuses.
+- **Status Updates**: Workers update processing statuses in their databases, enabling monitoring and user notifications.
+- **Security**: All interactions are secured, and sensitive operations are managed appropriately by the Gateway.
+- **Performance**: The architecture ensures efficient handling of requests with low latency.
 
 ### 2.4 Chat Flow
 
-The **Chat Flow** illustrates how the system handles conversational interactions between the client and the various services, particularly focusing on the GPTWorker, which leverages the OpenAI API for advanced natural language processing.
+The **Chat Flow** illustrates how the system handles conversational interactions between the client and the OpenAI Assistant API, with the GPT Worker coordinating function calls via the Gateway.
 
 #### Chat Interaction Steps
 
-1. **User Message Submission**:
-   - Client sends a chat message to the Gateway.
-2. **Authentication & Authorization**:
-   - Gateway verifies the user's identity and permissions using **UserDB**.
-3. **Context Retrieval**:
-   - Gateway retrieves the conversation history and context from **GPTDB** or cache.
-4. **Intent Analysis**:
-   - Gateway or GPTWorker analyzes the message to determine user intent.
-5. **Service Determination**:
-   - Based on the intent, Gateway decides which Worker Services need to be involved (e.g., WeatherWorker for weather inquiries).
-6. **Request Dispatch**:
-   - Gateway sends the message and context to the appropriate Worker Services.
-7. **Worker Processing**:
-   - Each Worker Service processes the request and returns a response.
-   - GPTWorker may generate or refine responses using OpenAI API.
-8. **Response Aggregation**:
-   - Gateway aggregates responses from multiple Worker Services if necessary.
-9. **Context Update**:
-   - Gateway updates the conversation context in **GPTDB** for future interactions.
-10. **Response Delivery**:
-    - Gateway sends the final response back to the client.
+1. **Chat Session Initialization**:
+   - Client requests a new chat session from the **Gateway**.
+   - Gateway authenticates the user using **UserDB**.
+   - Gateway invokes the **GPT Worker** to initialize the chat session.
+   - **GPT Worker**:
+     - Creates a new entry in **GPTDB**, recording initial status.
+     - Communicates with the **OpenAI Assistant API** to create a new chat thread.
+     - Returns the `_id` and `thread_id` to the Gateway.
+   - Gateway provides the `thread_id` to the client.
+
+2. **Direct Chat Communication**:
+   - Client sends messages directly to the **OpenAI Assistant API** using the `thread_id`.
+   - Assistant processes messages and maintains the conversation context.
+
+3. **Function Call Detection**:
+   - Assistant detects when a function call is required based on the conversation.
+   - Assistant notifies the **GPT Worker** about the function call request.
+   - **GPT Worker** notifies the **Gateway**.
+
+4. **Function Execution**:
+   - Gateway identifies the required function and invokes the appropriate **Worker Service**.
+   - **Worker Service**:
+     - Creates a new entry in its MongoDB database and returns the `_id` to the Gateway.
+     - Processes the function call asynchronously, updating the status in the database.
+     - Interacts with external APIs if necessary.
+   - Gateway monitors the task using the `_id`.
+
+5. **Thread Update**:
+   - Upon completion, the Gateway retrieves the result using the `_id`.
+   - Gateway communicates the result to the **GPT Worker**.
+   - **GPT Worker**:
+     - Updates **GPTDB** with the new conversation state.
+     - Communicates with the **OpenAI Assistant API** to incorporate the function result into the conversation.
+
+6. **Continued Conversation**:
+   - Client continues to interact with the Assistant using the updated context.
+   - Steps 3 to 5 repeat as necessary.
 
 #### Chat Flow Diagram
 
 ```mermaid
 sequenceDiagram
     participant Client
-    participant Gateway
+    participant OpenAIAssistant
     participant GPTWorker
-    participant OtherWorker
+    participant Gateway
+    participant Worker
+    participant WorkerDB
     participant GPTDB
     participant UserDB
 
-    Client->>Gateway: Send Chat Message
-    Gateway->>Gateway: Authenticate & Retrieve Context (UserDB & GPTDB)
-    Gateway->>GPTWorker: Analyze Intent
-    GPTWorker->>GPTDB: Retrieve Conversation History
-    GPTWorker->>Gateway: Intent Identified
-    Gateway->>OtherWorker: Forward Request (if needed)
-    OtherWorker->>OtherWorkerDB: Process Request
-    OtherWorker-->>Gateway: Response Data
-    Gateway->>GPTWorker: Generate Response
-    GPTWorker->>OpenAI: Process via OpenAI API
-    OpenAI-->>GPTWorker: Generated Text
-    GPTWorker->>GPTDB: Update Conversation History
-    GPTWorker-->>Gateway: Final Response
-    Gateway-->>Client: Send Response
+    Note over Client,Gateway: Chat Session Initialization
+    Client->>Gateway: Request Chat Session Initialization
+    Gateway->>UserDB: Authenticate User
+    UserDB-->>Gateway: Authentication Success
+    Gateway->>GPTWorker: Initialize Chat Session
+    GPTWorker->>GPTDB: Create Entry & Record Status
+    GPTWorker->>OpenAIAssistant: Create New Thread
+    OpenAIAssistant-->>GPTWorker: thread_id
+    GPTWorker->>GPTDB: Update Status with thread_id
+    GPTWorker-->>Gateway: Return _id & thread_id
+    Gateway-->>Client: Provide thread_id
+
+    Note over Client,OpenAIAssistant: Direct Chat Interaction
+    Client->>OpenAIAssistant: Send Message with thread_id
+    OpenAIAssistant-->>Client: Assistant Response
+
+    Note over OpenAIAssistant,GPTWorker: Function Call Handling
+    OpenAIAssistant->>GPTWorker: Function Call Request
+    GPTWorker->>Gateway: Notify Function Call Request
+    Gateway->>Worker: Invoke Function
+    Worker->>WorkerDB: Create Entry & Return _id
+    Worker-->>Gateway: Return _id
+
+    Note over Worker,WorkerDB: Asynchronous Processing
+    Worker->>WorkerDB: Update Status: Processing Stage 1
+    Worker->>ExternalAPI: Call External Service
+    ExternalAPI-->>Worker: Receive Data
+    Worker->>WorkerDB: Update Status: Processing Stage 2
+    Worker->>WorkerDB: Update Status: Complete
+
+    Gateway->>WorkerDB: Poll for Completion using _id
+    WorkerDB-->>Gateway: Status: Complete & Result
+    Gateway->>GPTWorker: Provide Function Result
+    GPTWorker->>GPTDB: Update Conversation State
+    GPTWorker->>OpenAIAssistant: Provide Function Result
+    OpenAIAssistant-->>Client: Assistant Response with Function Result
 ```
 
 ### 2.5 Sequence Diagrams
 
-#### 2.5.1 API Request Handling
+#### 2.5.1 Chat Session Initialization
+
+(Refer to the Chat Flow Diagram in Section 2.4.)
+
+#### 2.5.2 Chat Interaction
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant OpenAIAssistant
+
+    Client->>OpenAIAssistant: Send Message with thread_id
+    OpenAIAssistant-->>Client: Assistant Response
+```
+
+#### 2.5.3 Function Call Handling
+
+(Refer to the Function Call Handling in the Chat Flow Diagram in Section 2.4.)
+
+#### 2.5.4 API Request Handling
 
 ```mermaid
 sequenceDiagram
@@ -231,17 +333,14 @@ sequenceDiagram
     else Rate Limit OK
         Gateway->>Worker: Forward Request
         Worker->>WorkerDB: Process Task & Store Status
-        Worker-->>Gateway: Task ID
-        loop Monitor Task
-            Gateway->>WorkerDB: Check Task Status
-            WorkerDB-->>Gateway: Task Not Complete
-        end
+        Worker-->>Gateway: Task ID (_id)
+        Gateway->>WorkerDB: Monitor Task Status
         WorkerDB-->>Gateway: Task Complete & Result
         Gateway-->>Client: Response with Result
     end
 ```
 
-#### 2.5.2 Authentication Flow
+#### 2.5.5 Authentication Flow
 
 ```mermaid
 sequenceDiagram
@@ -260,7 +359,7 @@ sequenceDiagram
     end
 ```
 
-#### 2.5.3 Billing Process
+#### 2.5.6 Billing Process
 
 ```mermaid
 sequenceDiagram
@@ -280,10 +379,6 @@ sequenceDiagram
     Gateway-->>Client: Subscription Confirmation
 ```
 
-#### 2.5.4 Chat Interaction Flow
-
-(Refer to the **Chat Flow Diagram** in [Section 2.4](#24-chat-flow).)
-
 ---
 
 ## 3. Data Flow Mapping
@@ -291,73 +386,93 @@ sequenceDiagram
 ### 3.1 Data Sources and Sinks
 
 - **Data Sources**:
-  - Client requests and chat messages
-  - User input
-  - External APIs (OpenWeather, Kindwise, OpenAI)
-  - Stripe webhooks
+  - Client requests for authentication, chat session initialization, and API requests.
+  - Client messages sent directly to the **OpenAI Assistant API**.
+  - Function call requests from the **OpenAI Assistant API** to the GPT Worker.
+  - GPT Worker notifying the Gateway of function call requirements.
+  - Worker Services creating entries and updating statuses in their MongoDB databases.
+  - External APIs (OpenWeather, Kindwise) accessed by Worker Services.
+  - Stripe webhooks for billing.
 
 - **Data Processing Components**:
-  - Gateway Microservice
-  - Worker Services
-  - Databases:
-    - **UserDB** (PostgreSQL) for user data and preferences
-    - **Worker-specific MongoDB** instances
-    - **Redis** for caching and rate limiting
+  - **Gateway Microservice**
+  - **GPT Worker**
+  - **OpenAI Assistant API**
+  - **Other Worker Services**
+  - **Databases**:
+    - **UserDB** (PostgreSQL) for user data and preferences.
+    - **Worker-specific MongoDB** instances.
+    - **Redis** for caching and rate limiting.
 
 - **Data Sinks**:
-  - Responses back to clients
-  - Stored data in Worker MongoDB databases
-  - User data and preferences in PostgreSQL (**UserDB**)
-  - Cached data in Redis
-  - Conversation history in **GPTDB**
-  - Logs and monitoring systems
+  - Responses to clients from the **OpenAI Assistant API** and Gateway.
+  - Stored data and status updates in Worker MongoDB databases.
+  - User data and preferences in **UserDB**.
+  - Cached data in **Redis**.
+  - Logs and monitoring systems.
 
 ### 3.2 Data Processing Steps
 
-1. **Client Interaction**:
-   - Client sends a request or chat message to the Gateway Microservice.
-   - Gateway authenticates the user and checks subscription status using **UserDB**.
+1. **Client Authentication and Chat Session Initialization**:
+   - Client sends request to Gateway.
+   - Gateway authenticates using **UserDB**.
+   - Gateway invokes **GPT Worker** to initialize chat thread.
+   - **GPT Worker**:
+     - Creates a new entry in **GPTDB** and records initial status.
+     - Communicates with **OpenAI Assistant API** to create a new thread.
+     - Returns `_id` and `thread_id` to Gateway.
+   - Gateway provides `thread_id` to client.
 
-2. **Request Parsing and Intent Analysis**:
-   - Gateway parses the request or message.
-   - Determines user intent and required Worker Services.
+2. **Direct Client-Assistant Interaction**:
+   - Client communicates directly with **OpenAI Assistant API** using `thread_id`.
 
-3. **Request Routing**:
-   - Gateway forwards the request to the appropriate Worker Service(s).
+3. **Function Call Detection and Handling**:
+   - **OpenAI Assistant API** detects need for function call and notifies **GPT Worker**.
+   - **GPT Worker** notifies the Gateway.
+   - Gateway identifies and invokes appropriate **Worker Service**.
+   - **Worker Service**:
+     - Creates a new entry in its MongoDB database and returns the `_id` to the Gateway.
+     - Processes the function call asynchronously, updating the status in the database at each stage.
+     - Interacts with external APIs if necessary.
+   - Gateway monitors the task status using the `_id`.
+   - Upon completion, Gateway retrieves the final result from the Worker Service via the database.
 
-4. **Worker Processing**:
-   - Worker Services start processing the task asynchronously.
-   - Workers store task status and results in their MongoDB databases.
-   - For chat interactions, GPTWorker interacts with OpenAI API.
+4. **Thread Update**:
+   - Gateway communicates the result to the **GPT Worker**.
+   - **GPT Worker**:
+     - Updates the conversation state in **GPTDB**.
+     - Communicates with **OpenAI Assistant API** to incorporate the result into the conversation.
 
-5. **Result Aggregation**:
-   - Gateway collects responses from Worker Services.
-   - Aggregates or refines responses as needed.
+5. **Continued Interaction**:
+   - Client continues to communicate with **OpenAI Assistant API**, which now has updated context.
 
-6. **Context Management**:
-   - Updates conversation context in **GPTDB** for chat interactions.
-
-7. **Response Delivery**:
-   - Gateway sends the final response back to the client.
+6. **API Request Handling**:
+   - For non-chat API requests, clients send requests to the Gateway.
+   - Gateway authenticates and authorizes the request using **UserDB**.
+   - Gateway checks rate limits using **Redis**.
+   - Gateway routes the request to the appropriate **Worker Service**.
+   - **Worker Service** processes the request and updates its MongoDB database.
+   - Gateway returns the response to the client.
 
 ### 3.3 Potential Bottlenecks and Mitigation
 
-- **Latency in Worker Processing**:
-  - *Mitigation*: Implement asynchronous processing and provide real-time updates to clients about task status.
-
-- **Gateway Overload**:
-  - *Mitigation*: Scale the Gateway horizontally and use efficient load balancing.
+- **Function Call Processing Time**:
+  - *Mitigation*: Use asynchronous processing in Worker Services; provide real-time task status updates; optimize external API calls.
 
 - **Database Performance**:
-  - *Mitigation*:
-    - Optimize PostgreSQL (**UserDB**) with indexing, query optimization, and proper normalization.
-    - Optimize Worker MongoDB instances with indexing and consider sharding if necessary.
+  - *Mitigation*: Index critical fields; optimize queries; scale databases horizontally; use caching where appropriate.
 
-- **Monitoring Overhead**:
-  - *Mitigation*: Use event-driven mechanisms or message queues (e.g., RabbitMQ) for Workers to notify Gateway upon task completion.
+- **Gateway Load During Peak Times**:
+  - *Mitigation*: Implement horizontal scaling of the Gateway; use load balancing; optimize resource utilization.
 
-- **Chat Context Size**:
-  - *Mitigation*: Implement context windowing to limit the amount of data processed in each interaction.
+- **Task Status Monitoring Overhead**:
+  - *Mitigation*: Implement efficient polling; consider event-driven updates or message queues for real-time status updates.
+
+- **Security Risks**:
+  - *Mitigation*: Use secure communication protocols; implement robust authentication and authorization mechanisms; regularly update and patch systems.
+
+- **Compliance Challenges**:
+  - *Mitigation*: Stay updated with regulatory requirements; implement data protection measures; conduct regular compliance audits.
 
 ---
 
@@ -366,39 +481,56 @@ sequenceDiagram
 ### 4.1 Communication Protocols
 
 - **Between Clients and Gateway**:
-  - **Protocol**: HTTPS RESTful API and WebSockets for real-time communication.
+  - **Protocol**: HTTPS RESTful API.
+  - **Purpose**: Authentication, chat session initialization, API requests.
   - **Security**: TLS encryption; JWT for authentication.
 
+- **Between Clients and OpenAI Assistant API**:
+  - **Protocol**: HTTPS.
+  - **Purpose**: Direct chat communication using `thread_id`.
+  - **Security**: TLS encryption; secure session management.
+
+- **Between OpenAI Assistant API and GPT Worker**:
+  - **Protocol**: HTTPS.
+  - **Purpose**: Function call notifications.
+  - **Security**: Secure API calls authenticated with tokens or API keys.
+
+- **Between GPT Worker and Gateway**:
+  - **Protocol**: Internal RESTful API over HTTPS.
+  - **Purpose**: Notify Gateway of function call requirements.
+  - **Security**: Internal network security; authentication tokens.
+
 - **Between Gateway and Worker Services**:
-  - **Protocol**: HTTPS RESTful API.
-  - **Security**: Internal network security measures; API keys or tokens for authentication.
+  - **Protocol**: Internal RESTful API over HTTPS.
+  - **Security**: Internal network security; authentication tokens.
 
 - **Between Gateway and Databases**:
   - **PostgreSQL (UserDB)**:
     - **Protocol**: PostgreSQL native protocol over TLS.
-    - **Security**: Encrypted connections with authentication and role-based access control.
+    - **Security**: Encrypted connections; role-based access control.
   - **Redis**:
     - **Protocol**: Redis protocol over TLS.
-    - **Security**: Authentication and access control lists (ACLs).
+    - **Security**: Authentication; access control lists (ACLs).
 
 - **Between Workers and Their Databases**:
-  - **MongoDB**:
-    - **Protocol**: MongoDB wire protocol over TLS.
-    - **Security**: Encrypted connections with authentication.
+  - **Protocol**: MongoDB wire protocol over TLS.
+  - **Security**: Encrypted connections; authentication.
 
 - **Between Workers and External APIs**:
   - **Protocol**: HTTPS RESTful API.
-  - **Security**: API keys, OAuth tokens, TLS encryption.
+  - **Security**: API keys; TLS encryption.
 
 ### 4.2 Data Serialization Formats
 
 - **JSON**:
-  - Used for API communication between services and clients.
+  - Used for API communication between clients, Gateway, GPT Worker, OpenAI Assistant API, and Worker Services.
   - Human-readable and widely supported.
 
+- **BSON**:
+  - Used internally by MongoDB for database entries.
+
 - **Protocol Buffers** (Optional):
-  - Could be used for internal communication if performance becomes critical.
-  - More efficient serialization but adds complexity.
+  - Could be used for internal communication if performance optimization is required.
 
 ---
 
@@ -409,96 +541,77 @@ sequenceDiagram
 - **Programming Language**: Node.js
 - **Framework**: Express.js
 - **Databases**:
-  - **PostgreSQL**: Used by the Gateway for user data, preferences, and subscription statuses (**UserDB**).
-  - **MongoDB**: Each Worker Service uses its own instance for unstructured data.
-  - **Redis**: Used by the Gateway for caching and rate limiting.
-- **Containerization**: Docker, Docker Compose
+  - **PostgreSQL**: For user data, preferences, and subscription statuses (**UserDB**).
+  - **MongoDB**: Each Worker Service uses its own instance.
+  - **Redis**: For caching and rate limiting.
 - **External Services**:
   - **Stripe**: Billing and subscription management.
+  - **OpenAI Assistant API**: Conversation handling via GPT Worker.
   - **OpenWeather API**: Environmental data.
   - **Kindwise API**: Plant identification.
-  - **OpenAI API**: Advanced NLP capabilities for GPTWorker.
 - **Tools**:
   - **JWT**: Authentication tokens.
   - **TLS/SSL**: Encryption.
   - **Monitoring**: Prometheus, Grafana.
-  - **WebSockets**: For real-time communication in chat interactions.
+  - **Containerization**: Docker, Docker Compose
+- **Communication Protocols**: HTTPS for secure communication.
 
 ### 5.2 Justification Against Requirements
 
-- **Node.js and Express.js**:
-  - **Performance**: Efficient handling of concurrent requests and asynchronous operations.
-  - **Scalability**: Supports horizontal scaling.
-  - **Community Support**: Large ecosystem of packages and libraries.
+- **Performance**:
+  - **Node.js and Express.js** provide efficient handling of concurrent requests and asynchronous operations.
+  - Asynchronous processing in Worker Services ensures low latency.
 
-- **PostgreSQL (UserDB)**:
-  - **Security**: Strong security features, including role-based access control and encrypted connections.
-  - **Data Integrity**: ACID-compliant transactions ensure data consistency.
-  - **Structure**: Suitable for structured data like user profiles and preferences.
+- **Scalability**:
+  - Microservices architecture allows independent scaling of components.
+  - Docker facilitates easy deployment and scaling.
 
-- **MongoDB (Worker Databases)**:
-  - **Flexibility**: Suitable for storing unstructured or semi-structured data.
-  - **Data Isolation**: Each Worker Service maintains its own database.
-  - **Scalability**: Supports sharding and replication.
+- **Security**:
+  - Use of TLS/SSL ensures secure data transmission.
+  - JWT and role-based access control enhance authentication and authorization.
 
-- **Redis**:
-  - **Performance**: Ideal for caching and rate limiting.
-  - **Simplicity**: Easy integration with Node.js.
+- **Compliance**:
+  - PostgreSQL offers robust security features suitable for handling sensitive user data.
+  - System design adheres to standards like GDPR and PCI DSS.
 
-- **Docker**:
-  - **Consistency**: Ensures uniform environments across development, testing, and production.
-  - **Scalability**: Simplifies deployment and scaling of microservices.
-
-- **External APIs**:
-  - **Stripe**: Reliable and compliant payment processing.
-  - **OpenWeather, Kindwise, OpenAI**: Provide specialized data and functionalities.
+- **Community Support**:
+  - Node.js, Express.js, and MongoDB have large communities and extensive documentation.
 
 ### 5.3 Alternative Technologies
 
 - **Programming Languages**:
-  - **Go**:
-    - *Pros*: High performance, efficient concurrency.
-    - *Cons*: Smaller ecosystem for web applications compared to Node.js.
-  - **Python**:
-    - *Pros*: Strong in data processing.
-    - *Cons*: Less performant in handling concurrent requests compared to Node.js.
+  - **Go**: Offers high performance but has a smaller ecosystem.
+  - **Python**: Excellent for data processing but less performant for concurrent requests.
 
 - **Frameworks**:
-  - **Fastify**:
-    - *Pros*: Faster than Express.js.
-    - *Cons*: Less mature ecosystem.
+  - **Fastify**: Faster than Express.js but less mature.
 
 - **Databases**:
-  - **MySQL**:
-    - *Pros*: High performance for read-heavy workloads.
-    - *Cons*: Less advanced features compared to PostgreSQL.
+  - **MySQL**: High performance for read-heavy workloads but less feature-rich than PostgreSQL.
 
 - **Message Queues**:
-  - **RabbitMQ or Kafka**:
-    - Could be introduced for better asynchronous communication between Gateway and Workers.
+  - **RabbitMQ or Kafka**: Could enhance asynchronous communication but add complexity.
 
 - **Communication Protocols**:
-  - **gRPC**:
-    - *Pros*: High performance, efficient binary protocol.
-    - *Cons*: Increased complexity, less human-readable.
+  - **gRPC**: High performance but increases complexity.
 
 **Decision**:
 
-The current tech stack offers the best balance between performance, security, scalability, community support, and developer familiarity. PostgreSQL is chosen for user data due to its robustness, security features, and ability to handle structured data efficiently. MongoDB is retained for Worker Services where flexibility for unstructured data is beneficial. Alternative technologies may be considered in the future if requirements change.
+The current tech stack balances performance, scalability, security, and ease of development, meeting the project's requirements effectively.
 
 ---
 
 ## 6. Conclusion
 
-The Gateway Microservice is designed to act as the central hub of the Zelara system, efficiently managing client requests, authentication, authorization, billing, and communication with Worker Services. By utilizing PostgreSQL for user data and preferences, we enhance data security, integrity, and structure at the client-gateway level. Worker Services maintain their own MongoDB databases for flexibility with unstructured data. The architecture ensures:
+The Gateway Microservice is designed to act as the central hub of the Zelara system, efficiently managing client requests, authentication, authorization, billing, and communication with Worker Services. By treating the GPT Worker as a standard Worker Service, the architecture maintains consistency and simplicity. Worker Services create entries in their own MongoDB databases, returning identifiers to the Gateway and updating processing statuses asynchronously. The architecture ensures:
 
-- **Scalability**: Ability to handle increased load through horizontal scaling.
-- **Security**: Robust authentication, authorization, and compliance with industry standards.
-- **Performance**: Efficient handling of API requests and chat interactions with low latency.
+- **High Performance**: Efficient handling of API requests and chat interactions with low latency.
+- **Robust Security**: Strong authentication, authorization, and secure communication protocols.
+- **Scalability**: Ability to handle increased load through horizontal scaling and microservices architecture.
 - **Reliability**: Fault tolerance and disaster recovery strategies in place.
-- **Compliance**: Adherence to regulatory requirements like GDPR and PCI DSS.
+- **Compliance**: Adherence to industry regulations like GDPR and PCI DSS.
 
-This design provides a solid foundation for current needs and is flexible enough to adapt to future requirements.
+This design provides a solid foundation for current needs and is flexible enough to adapt to future requirements, positioning the system for growth and adaptability.
 
 ---
 
@@ -506,25 +619,13 @@ This design provides a solid foundation for current needs and is flexible enough
 
 ### 7.1 Diagrams
 
-#### High-Level Architecture Diagram
-
-(Refer to the diagram in [Section 2.1](#21-high-level-architecture).)
-
-#### Sequence Diagram: API Request Handling
-
-(Refer to the diagram in [Section 2.5.1](#251-api-request-handling).)
-
-#### Sequence Diagram: Authentication Flow
-
-(Refer to the diagram in [Section 2.5.2](#252-authentication-flow).)
-
-#### Sequence Diagram: Billing Process
-
-(Refer to the diagram in [Section 2.5.3](#253-billing-process).)
-
-#### Sequence Diagram: Chat Interaction Flow
-
-(Refer to the diagram in [Section 2.4](#24-chat-flow).)
+- **High-Level Architecture Diagram**: Refer to Section 2.1.
+- **Sequence Diagram: Chat Session Initialization**: Refer to Section 2.4.
+- **Sequence Diagram: Chat Interaction**: Refer to Section 2.5.2.
+- **Sequence Diagram: Function Call Handling**: Refer to Section 2.4.
+- **Sequence Diagram: API Request Handling**: Refer to Section 2.5.4.
+- **Sequence Diagram: Authentication Flow**: Refer to Section 2.5.5.
+- **Sequence Diagram: Billing Process**: Refer to Section 2.5.6.
 
 ### 7.2 References
 
@@ -534,9 +635,9 @@ This design provides a solid foundation for current needs and is flexible enough
 - **MongoDB Documentation**: [https://docs.mongodb.com/](https://docs.mongodb.com/)
 - **Redis Documentation**: [https://redis.io/documentation](https://redis.io/documentation)
 - **Stripe API Documentation**: [https://stripe.com/docs/api](https://stripe.com/docs/api)
+- **OpenAI API Documentation**: [https://platform.openai.com/docs/api-reference](https://platform.openai.com/docs/api-reference)
 - **OpenWeather API Documentation**: [https://openweathermap.org/api](https://openweathermap.org/api)
 - **Kindwise API Documentation**: [https://plant.id/api/](https://plant.id/api/)
-- **OpenAI API Documentation**: [https://platform.openai.com/docs/api-reference](https://platform.openai.com/docs/api-reference)
 - **Docker Documentation**: [https://docs.docker.com/](https://docs.docker.com/)
 - **JWT Documentation**: [https://jwt.io/introduction/](https://jwt.io/introduction/)
 - **Prometheus Documentation**: [https://prometheus.io/docs/](https://prometheus.io/docs/)
