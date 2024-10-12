@@ -1,4 +1,6 @@
-# Security Measures and Compliance Strategies for Zelara System
+---
+
+# Security Measures and Compliance Strategies for Zelara Gateway
 
 ---
 
