@@ -1,5 +1,3 @@
----
-
 # Security Measures and Compliance Strategies for Zelara Gateway
 
 ---
